@@ -1,0 +1,24 @@
+Tretze · Partides amb amics
+
+Publicació
+Puja tots els fitxers d'aquest ZIP al mateix directori d’un web HTTPS
+(per exemple, GitHub Pages). Obre l'URL publicada en tots dos mòbils.
+El fitxer local permet practicar en solitari; l'enllaç d'invitació
+ha d'apuntar a una còpia publicada i accessible per a l'altre jugador.
+
+Partida
+1. A «Jugar», escriu el teu nom i toca «Crea una partida».
+2. Quan la sala estigui preparada, toca «Comparteix…» o «Envia per WhatsApp».
+3. L'amic obre l'enllaç, escriu el seu nom i toca «Entra a la partida».
+   També es pot unir des del mateix web amb el codi de cinc caràcters.
+4. Quan el veus a la llista de jugadors, toca «Comença».
+   Manteniu el joc obert al navegador durant la partida.
+
+Xarxa
+La versió utilitza la senyalització pública de PeerJS i WebRTC.
+Les xarxes restrictives poden necessitar un servidor TURN. Es configura
+a network.js. Per a un web públic, fes servir credencials TURN
+temporals emeses per un servei propi. Els fitxers del web són públics.
+
+El motor de regles s'ha reconstruït a partir de les instruccions del joc
+perquè l'adjunt no incloïa el rules.js original.
