@@ -258,6 +258,7 @@ input,select{width:100%;padding:12px 14px;border-radius:12px;border:1px solid #2
           <label for="champPhone">Convida un grup per WhatsApp (número de qui farà d'AD)</label>
           <input id="champPhone" type="tel" inputmode="tel" placeholder="600 000 000">
           <button class="btn wa" id="btnChampWa">Envia l'enllaç del campionat</button>
+          <button class="btn ghost" id="btnChampCopy">Copia l’enllaç del campionat</button>
           <label>El teu nom (per jugar tu també)</label>
           <input class="nameIn" maxlength="16" placeholder="Com et dius?" autocomplete="nickname">
           <button class="btn primary" id="btnChampMyGame">Crea una partida del campionat</button>
@@ -267,6 +268,7 @@ input,select{width:100%;padding:12px 14px;border-radius:12px;border:1px solid #2
         <b>Classificació</b>
         <table class="ctable"><thead><tr><th>#</th><th>Jugador</th><th>PJ</th><th>PG</th><th>Punts</th></tr></thead><tbody id="champTable"></tbody></table>
         <span class="small">PJ: partides jugades · PG: partides guanyades. A igualtat de punts, va davant qui ha guanyat més partides i després qui s'ha quedat menys punts a la mà.</span>
+        <button class="btn ghost" id="btnChampRefresh" hidden>Actualitza la classificació</button>
         <button class="btn ghost" id="btnChampShare">Comparteix la classificació</button>
       </div>
       <div class="card">
@@ -1321,7 +1323,7 @@ function updMic() { const b = $('#bMic'); if (b) { b.classList.toggle('on', !!mi
 
 // ================= CAMPIONAT =================
 const CPREFIX = PREFIX + 'T-';
-let champPeer = null, champOnline = false, viewedChamp = null;
+let champPeer = null, champOnline = false, viewedChamp = null, champLookup = 0;
 const myChamp = () => store.get('tretze-champ');
 const champLink = c => location.origin + location.pathname + '#T-' + c;
 function b64e(o) { return btoa(unescape(encodeURIComponent(JSON.stringify(o)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
@@ -1338,27 +1340,54 @@ function standings(ch) {
   }
   return [...m.values()].sort((a, b) => b.pts - a.pts || b.pg - a.pg || a.left - b.left || a.name.localeCompare(b.name));
 }
+function validResult(r, code) {
+  return r?.champ === code && typeof r.id === 'string' && /^[a-z0-9]{1,40}$/i.test(r.id) &&
+    Number.isSafeInteger(r.at) && r.at > 0 && r.at <= 8.64e15 &&
+    Array.isArray(r.players) && r.players.length >= 2 && r.players.length <= 4 &&
+    r.players.every((p, i) => p && typeof p.name === 'string' && p.name.trim() &&
+      p.name.length <= 32 && typeof p.bot === 'boolean' && p.place === i + 1 &&
+      p.score === 3 - i && Number.isSafeInteger(p.left) && p.left >= 0 && p.left <= 788);
+}
 function importResult(r) {
   const ch = myChamp();
-  if (!ch || !r || r.champ !== ch.code) return false;
-  if (!ch.results.some(x => x.id === r.id)) { ch.results.push(r); store.set('tretze-champ', ch); }
-  if ($('#champ').classList.contains('on')) renderChamp(ch, true);
+  if (!ch || !validResult(r, ch.code)) return false;
+  if (ch.results.some(x => x.id === r.id)) return true;
+  ch.results.push(r);
+  store.set('tretze-champ', ch);
+  if (!myChamp()?.results.some(x => x.id === r.id)) return false;
+  if ($('#champ').classList.contains('on') && viewedChamp?.code === ch.code) renderChamp(ch, true);
+  toast('Resultat afegit al campionat', true);
   return true;
 }
-// L'organitzador escolta resultats i consultes mentre té l'app oberta
 function startChampPeer() {
-  const ch = myChamp(); if (!ch || champPeer) return;
-  if (typeof Peer === 'undefined') return;
-  champPeer = createPeer(CPREFIX + ch.code);
-  champPeer.on('open', () => { champOnline = true; updChampOnline(); });
-  champPeer.on('connection', c => c.on('data', d => {
-    if (d.type === 'result') { const ok = importResult(d.r); c.send({ type: 'ack', id: d.r && d.r.id, ok }); if (ok) toast('Nou resultat del campionat', true); }
-    if (d.type === 'standings') { const c2 = myChamp(); c.send({ type: 'standings', data: c2 }); }
-  }));
-  champPeer.on('disconnected', () => { champOnline = false; updChampOnline(); setTimeout(() => champPeer && !champPeer.destroyed && champPeer.reconnect(), 2000); });
-  champPeer.on('error', e => {
-    if (e.type === 'unavailable-id') { champOnline = false; updChampOnline(); try { champPeer.destroy(); } catch (_) {} champPeer = null; setTimeout(startChampPeer, 6000); }
+  const ch = myChamp();
+  if (!ch || champPeer || typeof Peer === 'undefined') return;
+  const current = champPeer = createPeer(CPREFIX + ch.code);
+  current.on('open', () => {
+    if (champPeer !== current) return;
+    champOnline = true;
+    updChampOnline();
   });
+  current.on('connection', c => c.on('data', d => {
+    const active = myChamp();
+    if (champPeer !== current || active?.code !== ch.code || !c.open) return;
+    if (d?.type === 'result') {
+      const ok = importResult(d.r);
+      c.send({ type: 'ack', id: d.r?.id, ok });
+    } else if (d?.type === 'standings') {
+      c.send({ type: 'standings', data: active });
+    }
+  }));
+  const retry = () => {
+    if (champPeer !== current) return;
+    champPeer = null;
+    champOnline = false;
+    current.destroy();
+    updChampOnline();
+    setTimeout(() => { if (myChamp()?.code === ch.code) startChampPeer(); }, 6000);
+  };
+  current.on('disconnected', retry);
+  current.on('error', retry);
 }
 function updChampOnline() {
   const el = $('#champOnline'); if (!el) return;
@@ -1368,12 +1397,27 @@ function updChampOnline() {
 }
 // Petita connexió d'un sol ús amb l'organitzador
 function champRequest(ccode, msg, cb) {
-  let done = false; const fin = d => { if (done) return; done = true; try { p.destroy(); } catch (_) {} cb(d); };
-  if (typeof Peer === 'undefined') return cb(null);
+  if (!/^[A-Z0-9]{5}$/.test(ccode) || typeof Peer === 'undefined') return cb(null);
   const p = createPeer();
-  p.on('open', () => { const c = p.connect(CPREFIX + ccode, { reliable: true }); c.on('open', () => c.send(msg)); c.on('data', fin); });
-  p.on('error', () => fin(null));
-  setTimeout(() => fin(null), 12000);
+  let done = false;
+  const finish = reply => {
+    if (done) return;
+    done = true;
+    clearTimeout(timeout);
+    p.destroy();
+    cb(reply);
+  };
+  const timeout = setTimeout(() => finish(null), 12000);
+  p.on('open', () => {
+    const c = p.connect(CPREFIX + ccode, { reliable: true });
+    if (!c) return finish(null);
+    c.on('open', () => c.send(msg));
+    c.on('data', finish);
+    c.on('close', () => finish(null));
+    c.on('error', () => finish(null));
+  });
+  p.on('error', () => finish(null));
+  p.on('disconnected', () => finish(null));
 }
 let flushing = false;
 function flushPending() {
@@ -1387,11 +1431,15 @@ function flushPending() {
       store.set('tretze-pending', (store.get('tretze-pending') || []).filter(x => x.id !== r.id));
       if (isHost && G && G.gameId === r.id) { G.champStatus = 'sent'; broadcast(); }
     };
-    if (mine && mine.code === r.champ) { importResult(r); done(); return next(); }
-    champRequest(r.champ, { type: 'result', r }, d => { if (d && d.type === 'ack' && d.ok) done(); next(); });
+    if (mine && mine.code === r.champ) { if (importResult(r)) done(); return next(); }
+    champRequest(r.champ, { type: 'result', r }, d => { if (d && d.type === 'ack' && d.id === r.id && d.ok === true) done(); next(); });
   });
 }
 setInterval(flushPending, 20000);
+window.addEventListener('online', flushPending);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') { startChampPeer(); flushPending(); }
+});
 
 function renderChamp(ch, isOrg) {
   viewedChamp = ch; show('champ');
@@ -1402,6 +1450,7 @@ function renderChamp(ch, isOrg) {
   $('#champCode').textContent = ch.code;
   $('#champOrgTools').style.display = isOrg ? 'flex' : 'none';
   $('#btnChampClose').style.display = isOrg ? '' : 'none';
+  $('#btnChampRefresh').hidden = isOrg;
   const st = standings(ch);
   $('#champTable').innerHTML = st.length ? st.map((e, i) => `<tr class="${i === 0 ? 'first' : ''}"><td>${i + 1}</td><td>${esc(e.name)}</td><td>${e.pj}</td><td>${e.pg}</td><td>${e.pts}</td></tr>`).join('')
     : '<tr><td></td><td colspan="4" class="small">Encara no hi ha cap partida acabada</td></tr>';
@@ -1416,11 +1465,13 @@ function standingsText(ch) {
   return `🏆 ${ch.name} — classificació\n` + st.map((e, i) => `${i + 1}. ${e.name}: ${e.pts} punts (${e.pg} guanyades de ${e.pj})`).join('\n');
 }
 $('#btnChamp').onclick = () => { const ch = myChamp(); renderChamp(ch, true); if (!ch) $('#champName').focus(); };
-$('#btnChampBack').onclick = () => { viewedChamp = null; refreshHome(); show('home'); };
+$('#btnChampBack').onclick = () => { champLookup++; viewedChamp = null; refreshHome(); show('home'); };
 $('#btnChampCreate').onclick = () => {
   const n = $('#champName').value.trim(); if (!n) return toast('Posa-li un nom');
   const ch = { code: genCode(), name: n, created: Date.now(), results: [] };
-  store.set('tretze-champ', ch); startChampPeer(); renderChamp(ch, true);
+  store.set('tretze-champ', ch);
+  if (myChamp()?.code !== ch.code) return toast('El navegador no ha pogut desar el campionat');
+  startChampPeer(); renderChamp(ch, true);
 };
 $('#btnChampWa').onclick = () => {
   const ch = myChamp(); if (!ch) return;
@@ -1428,6 +1479,13 @@ $('#btnChampWa').onclick = () => {
   if (num.length === 9) num = '34' + num;
   const t = `Campionat de Tretze «${ch.name}». Obre aquest enllaç per crear la partida del teu grup: ${champLink(ch.code)}`;
   window.open((num ? `https://wa.me/${num}` : 'https://wa.me/') + '?text=' + encodeURIComponent(t), '_blank');
+};
+$('#btnChampCopy').onclick = async () => {
+  const ch = myChamp();
+  if (!ch) return;
+  const link = champLink(ch.code);
+  try { await navigator.clipboard.writeText(link); toast('Enllaç copiat', true); }
+  catch (_) { prompt('Copia l’enllaç del campionat', link); }
 };
 $('#btnChampMyGame').onclick = () => { const n = myName(); const ch = myChamp(); if (n && ch) hostCreate(n, ch); };
 $('#btnChampShare').onclick = async () => {
@@ -1437,26 +1495,50 @@ $('#btnChampShare').onclick = async () => {
 };
 $('#btnChampClose').onclick = () => {
   if (!confirm("Segur que vols tancar el campionat? S'esborrarà la classificació d'aquest mòbil.")) return;
-  store.del('tretze-champ'); try { champPeer && champPeer.destroy(); } catch (_) {} champPeer = null; champOnline = false; renderChamp(null, true);
+  const previous = champPeer;
+  champPeer = null;
+  champOnline = false;
+  store.del('tretze-champ');
+  previous?.destroy();
+  renderChamp(null, true);
 };
 // Convidats amb l'enllaç del campionat
 $('#btnChampGame').onclick = () => {
   const n = myName(); if (!n) return;
   const c = location.hash.slice(3).toUpperCase();
-  hostCreate(n, { code: c, name: '' });
-  champRequest(c, { type: 'standings' }, d => { if (d && d.data && G && G.champ === c) { G.champName = d.data.name; broadcast(); } });
-};
-$('#btnChampView').onclick = () => {
-  const c = location.hash.slice(3).toUpperCase();
-  const mine = myChamp(); if (mine && mine.code === c) return renderChamp(mine, true);
-  toast('Demanant la classificació…', true);
+  if (!/^[A-Z0-9]{5}$/.test(c)) return;
+  const mine = myChamp();
+  hostCreate(n, { code: c, name: mine?.code === c ? mine.name : '' });
+  const game = G;
+  if (!game || game.champName) return;
   champRequest(c, { type: 'standings' }, d => {
-    if (d && d.data) renderChamp(d.data, false);
-    else toast("L'organitzador no té l'app oberta ara mateix. Torna-ho a provar més tard.");
+    if (G !== game || d?.type !== 'standings' || d.data?.code !== c || typeof d.data.name !== 'string') return;
+    G.champName = d.data.name.slice(0, 30);
+    broadcast();
   });
 };
+function loadChampStandings(code) {
+  if (!/^[A-Z0-9]{5}$/.test(code)) return;
+  const mine = myChamp();
+  if (mine?.code === code) return renderChamp(mine, true);
+  const request = ++champLookup;
+  const screen = document.querySelector('.screen.on');
+  toast('Demanant la classificació…', true);
+  champRequest(code, { type: 'standings' }, reply => {
+    if (request !== champLookup || !screen?.classList.contains('on') || G || V) return;
+    const ch = reply?.data;
+    if (reply?.type === 'standings' && ch?.code === code && typeof ch.name === 'string' &&
+        Array.isArray(ch.results) && ch.results.every(r => validResult(r, code))) {
+      renderChamp(ch, false);
+    } else {
+      toast('Classificació no disponible. L’organitzador ha de tenir Tretze obert.');
+    }
+  });
+}
+$('#btnChampView').onclick = () => loadChampStandings(location.hash.slice(3).toUpperCase());
+$('#btnChampRefresh').onclick = () => { if (viewedChamp) loadChampStandings(viewedChamp.code); };
 // Enllaç de resultat enviat per WhatsApp (#R.…)
-(() => {
+function importLinkedResult() {
   const raw = location.hash.slice(1);
   if (!raw.startsWith('R.')) return;
   history.replaceState(null, '', location.pathname);
@@ -1464,8 +1546,16 @@ $('#btnChampView').onclick = () => {
   if (!r) return toast('Enllaç de resultat no vàlid');
   const ch = myChamp();
   if (!ch || ch.code !== r.champ) return toast("Aquest resultat és per a l'organitzador del campionat " + r.champ);
-  importResult(r); toast('Resultat afegit al campionat ✓', true); renderChamp(myChamp(), true);
-})();
+  if (importResult(r)) renderChamp(myChamp(), true);
+  else toast('El resultat no és vàlid o no s’ha pogut desar');
+}
+importLinkedResult();
+window.addEventListener('hashchange', () => {
+  if (G || V || peer) return;
+  if (location.hash.startsWith('#R.')) importLinkedResult();
+  else if (refreshHome()) show('play');
+  else if (/^#T-[A-Z0-9]{5}$/i.test(location.hash)) show('home');
+});
 startChampPeer();
 setTimeout(flushPending, 3000);
 
