@@ -228,6 +228,8 @@ input,select{width:100%;padding:12px 14px;border-radius:12px;border:1px solid #2
     <h2 style="margin:0">🎯 Entrenar</h2>
     <label for="nameT">El teu nom</label>
     <input id="nameT" class="nameIn" maxlength="16" placeholder="Com et dius?" autocomplete="nickname">
+    <label for="trainLevel">Nivell de les màquines</label>
+    <select id="trainLevel"><option value="easy">Fàcil</option><option value="normal" selected>Normal</option><option value="hard">Difícil</option></select>
     <span>Contra quantes màquines vols jugar?</span>
     <div class="bots">
       <button class="btn" data-bots="1">🤖<br>1</button>
@@ -721,7 +723,7 @@ function scheduleBot() {
     if (G !== game || G.phase !== 'play' || G.turnNo !== tn) return;
     const pi = G.turn, p = G.players[pi];
     if (!p.bot) return;
-    const nt = Rules.botMove(G.table, p.hand, p.opened, G.minOpen);
+    const nt = Rules.botMove(G.table, p.hand, p.opened, G.minOpen, G.training ? G.trainLevel : 'normal');
     if (!nt) return doDraw(pi);
     const r = Rules.validateTurn(G.table, nt, p.hand, p.opened, G.minOpen);
     if (!r.ok) return doDraw(pi);
@@ -1139,6 +1141,7 @@ function addBotPlayer() {
 function startTraining(nb) {
   const n = myName(); if (!n) return;
   hostCreate(n, null, true);
+  G.trainLevel = $('#trainLevel').value;
   for (let i = 0; i < nb; i++) addBotPlayer();
   startGame();
   if ($('#tutOn').checked) {
