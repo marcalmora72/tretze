@@ -56,6 +56,7 @@ input,select{width:100%;padding:12px 14px;border-radius:12px;border:1px solid #2
 .tile.c-r{color:var(--r)} .tile.c-b{color:var(--b)} .tile.c-g{color:var(--g)} .tile.c-v{color:var(--v)}
 .tile.j .n{font-size:24px;background:linear-gradient(135deg,var(--r),var(--b),var(--g),var(--v));-webkit-background-clip:text;background-clip:text;color:transparent}
 .tile.sel{transform:translateY(-7px);outline:3px solid var(--accent)}
+.tile.recent{box-shadow:inset 0 0 0 3px #bd7800;background:#fff0b8}
 .tile.fresh::after{content:"";position:absolute;top:3px;right:3px;width:6px;height:6px;border-radius:50%;background:var(--accent)}
 .big .tile{width:46px;height:62px}.big .tile .n{font-size:26px}
 
@@ -469,6 +470,11 @@ function tileHTML(id, extra) {
   const cls = ['tile', t.j ? 'j' : 'c-' + t.c, extra || ''].join(' ');
   return `<button class="${cls}" data-id="${id}" aria-label="${t.j ? 'Estrella' : t.n}"><span class="n">${t.j ? '★' : t.n}</span>${t.j ? '' : `<span class="s">${SYM[t.c]}</span>`}</button>`;
 }
+function tileDescription(id) {
+  const t = Rules.tile(id);
+  const colors = { r: 'vermell', b: 'blau', g: 'verd', v: 'violeta' };
+  return t.j ? '★ comodí' : t.n + ' ' + colors[t.c];
+}
 function exId(s) { if (s === 'J') return 104; const c = Rules.COLORS.indexOf(s[0]); return c * 26 + (+s.slice(1)) - 1; }
 document.querySelectorAll('[data-ex]').forEach(el => el.innerHTML = el.dataset.ex.split(',').map(s => tileHTML(exId(s), el.dataset.sel ? 'sel' : '')).join(''));
 $('#logo').innerHTML = ['J', 'r1', 'b3'].map(exId).map(i => tileHTML(i)).join('');
@@ -682,7 +688,7 @@ function hostHandle(m, c) {
       if (!r.ok) return sendTo(pid, { type: 'err', msg: r.err });
       G.table = m.table.map(s => Rules.analyzeSet(s).ordered);
       const pl = new Set(r.played);
-      p.hand = p.hand.filter(id => !pl.has(id)); p.opened = true; G.passes = 0; G.lastPlayed = r.played;
+      p.hand = p.hand.filter(id => !pl.has(id)); p.opened = true; G.passes = 0; recordMove(p, r.played);
       log(`${p.name} ha posat ${r.played.length} ${r.played.length > 1 ? 'fitxes' : 'fitxa'}`);
       if (!p.hand.length) endGame(pi); else nextTurn();
       broadcast(); break;
@@ -692,7 +698,7 @@ function hostHandle(m, c) {
 function log(s) { G.log.push(s); if (G.log.length > 20) G.log.shift(); }
 function startGame() {
   const deck = Rules.newDeck();
-  G.players.forEach(p => { p.hand = deck.splice(0, 14); p.opened = false; });
+  G.players.forEach(p => { p.recentMoves = []; p.lastDrawn = null; p.hand = deck.splice(0, 14); p.opened = false; });
   G.pool = deck; G.table = []; G.passes = 0; G.winner = null; G.lastPlayed = []; G.log = []; G.gameId = rid(); G.champStatus = '';
   G.phase = 'play'; G.turn = G.training ? -1 : Math.floor(Math.random() * G.players.length) - 1; G.turnNo = 0;
   nextTurn(); log('Comença la partida!'); broadcast();
@@ -716,15 +722,24 @@ function scheduleBot() {
     const r = Rules.validateTurn(G.table, nt, p.hand, p.opened, G.minOpen);
     if (!r.ok) return doDraw(pi);
     G.table = nt; const pl = new Set(r.played);
-    p.hand = p.hand.filter(id => !pl.has(id)); p.opened = true; G.passes = 0; G.lastPlayed = r.played;
+    p.hand = p.hand.filter(id => !pl.has(id)); p.opened = true; G.passes = 0; recordMove(p, r.played);
     log(`${p.name} ha posat ${r.played.length} ${r.played.length > 1 ? 'fitxes' : 'fitxa'}`);
     if (!p.hand.length) endGame(pi); else nextTurn();
     broadcast();
   }, 1400 + Math.random() * 1200);
 }
+function recordMove(player, ids) {
+  player.lastDrawn = null;
+  player.recentMoves = [];
+  for (const other of G.players) {
+    if (other !== player) (other.recentMoves ||= []).push({ name: player.name, ids });
+  }
+  G.lastPlayed = ids;
+}
 function doDraw(pi, timeout) {
   const p = G.players[pi];
-  if (G.pool.length) { p.hand.push(G.pool.pop()); log(`${p.name} ${timeout ? "s'ha quedat sense temps i " : ''}agafa una fitxa`); }
+  p.recentMoves = []; p.lastDrawn = null;
+  if (G.pool.length) { p.lastDrawn = G.pool.pop(); p.hand.push(p.lastDrawn); log(`${p.name} ${timeout ? "s'ha quedat sense temps i " : ''}agafa una fitxa`); }
   else { G.passes++; log(`${p.name} passa`); if (G.passes >= G.players.length) { endGame(null); broadcast(); return; } }
   G.lastPlayed = [];
   nextTurn(); broadcast();
@@ -759,6 +774,7 @@ function viewFor(pid) {
     chat: (G.chat || []).slice(-40).map(c => ({ n: c.n, t: c.t, at: c.at, me: c.pid === pid })),
     players: G.players.map(p => ({ name: p.name, bot: !!p.bot, admin: p.pid === G.hostPid, mic: !!p.mic, peerId: p.bot || !p.connected ? null : (p.pid === G.hostPid ? PREFIX + G.code : p.peerId), count: p.hand.length, opened: p.opened, connected: !!p.connected })),
     successor: G.players.findIndex(p => p.pid === succ), backup: pid === succ ? cleanState() : null,
+    lastDrawn: G.players[me]?.lastDrawn ?? null, recentMoves: G.players[me]?.recentMoves || [],
     hand: me >= 0 ? G.players[me].hand : [], table: G.table, pool: G.pool.length, turn: G.turn, turnNo: G.turnNo,
     remain: G.deadline ? G.deadline - Date.now() : 0, timer: G.timer, minOpen: G.minOpen, log: G.log.slice(-4),
     preview: G.preview, winner: G.winner, lastPlayed: G.lastPlayed,
@@ -922,23 +938,26 @@ function renderGame() {
     st = `Torn de <b>${esc(dname(cur))}</b>` + (V.preview ? ' (està movent fitxes…)' : '') + (!cur.connected ? ' · desconnectat' : '');
     if (V.log.length) st += ' · ' + esc(V.log[V.log.length - 1]);
   }
+  const moves = V.recentMoves || [];
+  if (V.lastDrawn != null) st += ' · Has agafat ' + tileDescription(V.lastDrawn);
+  for (const move of moves) st += ' · ' + esc(move.name) + ' ha posat ' + move.ids.map(tileDescription).join(', ');
   $('#status').innerHTML = st;
   // taula
   const tbl = currentTable();
   const canDrop = myTurn && sel.size > 0;
-  const fresh = new Set(V.lastPlayed || []);
+  const fresh = new Set(moves.flatMap(move => move.ids));
   const handOrigin = new Set(V.hand);
   let html = tbl.map((s, i) => {
     const a = Rules.analyzeSet(s);
     const ids = a.ok ? a.ordered : s;
-    return `<div class="set ${a.ok ? '' : 'bad'}">${a.ok ? '' : `<span class="why">${esc(a.err)}</span>`}${ids.map(id => tileHTML(id, (sel.has(id) ? 'sel ' : '') + (!myTurn && fresh.has(id) || myTurn && handOrigin.has(id) ? 'fresh' : ''))).join('')}${canDrop ? `<button class="drop" data-drop="${i}">＋</button>` : ''}</div>`;
+    return `<div class="set ${a.ok ? '' : 'bad'}">${a.ok ? '' : `<span class="why">${esc(a.err)}</span>`}${ids.map(id => tileHTML(id, (sel.has(id) ? 'sel ' : '') + (fresh.has(id) ? 'recent' : myTurn && handOrigin.has(id) ? 'fresh' : ''))).join('')}${canDrop ? `<button class="drop" data-drop="${i}">＋</button>` : ''}</div>`;
   }).join('');
   if (canDrop) html += `<button class="newset" data-drop="new">＋ Nova combinació</button>`;
   if (!tbl.length && !canDrop) html = `<div class="empty">${myTurn ? 'La taula és buida. Toca fitxes de la teva mà per seleccionar-les i crea una combinació.' : 'La taula és buida.'}</div>`;
   $('#table').innerHTML = html;
   // mà
   const hand = sortHand(myTurn ? W.hand : V.hand);
-  $('#hand').innerHTML = hand.map(id => tileHTML(id, sel.has(id) ? 'sel' : '')).join('') || '<span class="small">Mà buida</span>';
+  $('#hand').innerHTML = hand.map(id => tileHTML(id, (sel.has(id) ? 'sel ' : '') + (id === V.lastDrawn ? 'recent' : ''))).join('') || '<span class="small">Mà buida</span>';
   // botons
   const placed = myTurn ? V.hand.length - W.hand.length : 0;
   const backable = [...sel].some(id => handOrigin.has(id) && !W.hand.includes(id));
