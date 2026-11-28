@@ -83,7 +83,7 @@ const Rules = (() => {
     return { ok: true, played };
   }
 
-  function botMove(table, hand, opened, minOpen) {
+  function botMove(table, hand, opened, minOpen, level = 'normal') {
     let remaining = hand.slice();
     const additions = [];
     while (remaining.length >= 3) {
@@ -99,9 +99,27 @@ const Rules = (() => {
       if (!best) break;
       additions.push(best.ordered);
       remaining = remaining.filter(id => !best.ordered.includes(id));
+      if (level === 'easy') break;
     }
     const board = [...table.map(set => set.slice()), ...additions];
-    if (opened || !minOpen) {
+    if (level === 'hard') {
+      // Repassa les fitxes: una extensió pot obrir pas a la següent.
+      const first = opened || !minOpen ? 0 : table.length;
+      let changed;
+      do {
+        changed = false;
+        for (const id of remaining.slice()) {
+          for (let i = first; i < board.length; i++) {
+            const group = analyzeSet([...board[i], id]);
+            if (!group.ok) continue;
+            board[i] = group.ordered;
+            remaining.splice(remaining.indexOf(id), 1);
+            changed = true;
+            break;
+          }
+        }
+      } while (changed);
+    } else if (level !== 'easy' && (opened || !minOpen)) {
       for (const id of remaining) {
         const index = board.findIndex(set => analyzeSet([...set, id]).ok);
         if (index >= 0) board[index] = analyzeSet([...board[index], id]).ordered;
